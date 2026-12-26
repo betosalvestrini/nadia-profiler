@@ -14,6 +14,7 @@ from nadia_profiler import (
     parse_linux_storage,
     parse_linux_vulkan_summary,
     parse_proc_cpuinfo,
+    parse_win_compute_accelerators_json,
     parse_win_physical_disk_json,
     parse_win_physical_memory_json,
     probe_hardware,
@@ -43,6 +44,19 @@ def test_linux_vulkan_summary_filters_llvmpipe() -> None:
     parsed = parse_linux_vulkan_summary(real_igpu)
     assert len(parsed) == 1
     assert parsed[0].kind == AcceleratorKind.VULKAN_IGPU
+
+
+def test_parse_win_compute_accelerators_hexagon_npu() -> None:
+    raw = json.dumps(
+        {
+            "FriendlyName": "Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Hexagon(TM) NPU",
+            "InstanceId": "ACPI\\QCOM0D0A\\2&DABA3FF&0",
+        }
+    )
+    found = parse_win_compute_accelerators_json(raw)
+    assert len(found) == 1
+    assert found[0].kind == AcceleratorKind.SNAPDRAGON_NPU
+    assert found[0].vendor == "qualcomm"
 
 
 def test_parsers_and_budgets() -> None:

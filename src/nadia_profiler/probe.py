@@ -344,6 +344,41 @@ def _detect_storage_class(os_name: str, target_dir: Path) -> StorageClass:
     return StorageClass.UNKNOWN
 
 
+def parse_win_compute_accelerators_json(raw_json: str) -> list[AcceleratorInfo]:
+    """Parse Windows ComputeAccelerator PnP JSON into NPU AcceleratorInfo entries."""
+    if not raw_json.strip():
+        return []
+    data = json.loads(raw_json)
+    items = [data] if isinstance(data, dict) else list(data)
+    found: list[AcceleratorInfo] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("FriendlyName") or item.get("Name") or "").strip()
+        if not name:
+            continue
+        name_l = name.lower()
+        if "hexagon" in name_l or "snapdragon" in name_l or "qualcomm" in name_l:
+            found.append(
+                AcceleratorInfo(
+                    kind=AcceleratorKind.SNAPDRAGON_NPU,
+                    name=name,
+                    vendor="qualcomm",
+                    supports_prefill_offload=True,
+                )
+            )
+        elif "intel" in name_l or "ai boost" in name_l or "openvino" in name_l:
+            found.append(
+                AcceleratorInfo(
+                    kind=AcceleratorKind.OPENVINO_NPU,
+                    name=name,
+                    vendor="intel",
+                    supports_prefill_offload=True,
+                )
+            )
+    return found
+
+
 def _detect_accelerators(os_name: str) -> list[AcceleratorInfo]:
     accelerators: list[AcceleratorInfo] = []
 
@@ -378,7 +413,9 @@ def _detect_accelerators(os_name: str) -> list[AcceleratorInfo]:
                             if has_vulkan
                             else AcceleratorKind.INTEL_SYCL
                         )
-                    elif "adreno" in name_l or "qualcomm" in vendor.lower():
+                    elif "adreno" in name_l:
+                        kind = AcceleratorKind.VULKAN_IGPU
+                    elif "qualcomm" in vendor.lower() and "npu" in name_l:
                         kind = AcceleratorKind.SNAPDRAGON_NPU
                     else:
                         kind = AcceleratorKind.VULKAN_IGPU if has_vulkan else AcceleratorKind.NONE
@@ -396,6 +433,23 @@ def _detect_accelerators(os_name: str) -> list[AcceleratorInfo]:
                     vendor="unknown",
                 )
             )
+        # Detect dedicated NPUs (e.g. Qualcomm Hexagon HTP, Intel AI Boost) via PnP class.
+        npu_out = _run_quiet(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-PnpDevice -Class ComputeAccelerator -Status OK "
+                "-ErrorAction SilentlyContinue | "
+                "Select-Object FriendlyName,InstanceId | ConvertTo-Json -Compress",
+            ],
+            timeout=5.0,
+        )
+        if npu_out:
+            try:
+                accelerators.extend(parse_win_compute_accelerators_json(npu_out))
+            except (json.JSONDecodeError, ValueError):
+                pass
     elif os_name == "linux":
         # Verify an actual hardware Vulkan device exists rather than only libvulkan.so.1.
         if shutil.which("vulkaninfo") is not None:

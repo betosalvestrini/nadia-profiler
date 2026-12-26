@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.jpg" alt="nadia-profiler Pixel-Art Shiba Inu Logo" width="180" />
+</p>
+
 # nadia-profiler
 
 **N.A.D.I.A. Layer 1 (Service 0) — Host Profiler & Deterministic Memory Governor**
