@@ -79,3 +79,15 @@ def test_parsers_and_budgets() -> None:
     budget = compute_memory_budget(simulate_profile(4.0, StorageClass.HDD, channels=1))
     assert budget.total_model_budget_gb <= 2.5
     assert budget.allow_mlock is False
+
+
+def test_module_cli_outputs_json(capsys) -> None:
+    from nadia_profiler.__main__ import main
+
+    exit_code = main([])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert "profile" in data and "budget" in data
+    assert "ram_tier" in data["profile"]
+    assert "total_model_budget_gb" in data["budget"]
