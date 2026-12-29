@@ -31,9 +31,13 @@ def classify_ram_tier(total_ram_gb: float) -> RamTier:
         return RamTier.TIER_4GB
     if total_ram_gb <= 10.5:
         return RamTier.TIER_8GB
-    if total_ram_gb <= 20.0:
+    if total_ram_gb <= 18.5:
         return RamTier.TIER_12_16GB
-    return RamTier.TIER_16GB_PLUS
+    if total_ram_gb <= 28.0:
+        return RamTier.TIER_16GB_PLUS
+    if total_ram_gb <= 56.0:
+        return RamTier.TIER_32GB
+    return RamTier.TIER_64GB_PLUS
 
 
 def estimate_bandwidth_gbps(
@@ -51,6 +55,8 @@ def estimate_bandwidth_gbps(
         RamTier.TIER_8GB: 36.0,
         RamTier.TIER_12_16GB: 42.0,
         RamTier.TIER_16GB_PLUS: 60.0,
+        RamTier.TIER_32GB: 75.0,
+        RamTier.TIER_64GB_PLUS: 95.0,
     }[ram_tier]
 
     if channels == 1:
@@ -392,7 +398,7 @@ def _detect_accelerators(os_name: str) -> list[AcceleratorInfo]:
                 "-NoProfile",
                 "-Command",
                 "Get-CimInstance Win32_VideoController | "
-                "Select-Object Name,AdapterCompatibility | ConvertTo-Json -Compress",
+                "Select-Object Name,AdapterCompatibility,AdapterRAM | ConvertTo-Json -Compress",
             ]
         )
         if out:
@@ -404,24 +410,41 @@ def _detect_accelerators(os_name: str) -> list[AcceleratorInfo]:
                         continue
                     name = str(item.get("Name") or "GPU").strip()
                     vendor = str(item.get("AdapterCompatibility") or "unknown").strip()
+                    raw_vram = item.get("AdapterRAM")
+                    vram_gb = None
+                    if isinstance(raw_vram, (int, float)) and raw_vram > 0:
+                        vram_gb = round(float(raw_vram) / (1024**3), 1)
                     name_l = name.lower()
+                    compute_api = ""
                     if any(tok in name_l for tok in ("rtx", "gtx", "rx ", "arc ")):
                         kind = AcceleratorKind.DISCRETE_GPU
+                        compute_api = "cuda" if "nvidia" in vendor.lower() or "rtx" in name_l else (
+                            "rocm" if "amd" in vendor.lower() or "rx " in name_l else "vulkan"
+                        )
                     elif "intel" in name_l or "intel" in vendor.lower():
                         kind = (
                             AcceleratorKind.VULKAN_IGPU
                             if has_vulkan
                             else AcceleratorKind.INTEL_SYCL
                         )
+                        compute_api = "vulkan" if has_vulkan else "sycl"
                     elif "adreno" in name_l:
                         kind = AcceleratorKind.VULKAN_IGPU
+                        compute_api = "opencl"
                     elif "qualcomm" in vendor.lower() and "npu" in name_l:
                         kind = AcceleratorKind.SNAPDRAGON_NPU
+                        compute_api = "qnn"
                     else:
                         kind = AcceleratorKind.VULKAN_IGPU if has_vulkan else AcceleratorKind.NONE
                     if kind != AcceleratorKind.NONE:
                         accelerators.append(
-                            AcceleratorInfo(kind=kind, name=name, vendor=vendor)
+                            AcceleratorInfo(
+                                kind=kind,
+                                name=name,
+                                vendor=vendor,
+                                vram_gb=vram_gb,
+                                compute_api=compute_api,
+                            )
                         )
             except (json.JSONDecodeError, ValueError):
                 pass
@@ -553,6 +576,8 @@ def simulate_profile(
         RamTier.TIER_8GB: min(ram_gb * 0.68, 5.4),
         RamTier.TIER_12_16GB: min(ram_gb * 0.78, 12.5),
         RamTier.TIER_16GB_PLUS: ram_gb * 0.80,
+        RamTier.TIER_32GB: ram_gb * 0.82,
+        RamTier.TIER_64GB_PLUS: ram_gb * 0.85,
     }
     available = round(available_map[tier], 2)
     cores = physical_cores or (2 if tier == RamTier.TIER_4GB else 4)

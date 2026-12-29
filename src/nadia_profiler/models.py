@@ -15,6 +15,8 @@ class RamTier(str, Enum):
     TIER_8GB = "8gb"
     TIER_12_16GB = "16gb"
     TIER_16GB_PLUS = "16gb+"
+    TIER_32GB = "32gb"
+    TIER_64GB_PLUS = "64gb+"
 
 
 class StorageClass(str, Enum):
@@ -78,6 +80,8 @@ class AcceleratorInfo(BaseModel):
     name: str
     vendor: str = "unknown"
     supports_prefill_offload: bool = True
+    vram_gb: float | None = None
+    compute_api: str = ""
 
 
 class HardwareProfile(BaseModel):

@@ -41,12 +41,28 @@ def compute_memory_budget(profile: HardwareProfile) -> MemoryBudget:
         scratch = 0.50
         default_ctx = 4096
         kv_quant = "q8_0"
-    else:
+    elif profile.ram_tier == RamTier.TIER_16GB_PLUS:
         total_budget = profile.available_ram_gb * 0.80
         kv_budget = 1.50
         scratch = 0.75
         default_ctx = 8192
         kv_quant = "q8_0"
+    elif profile.ram_tier == RamTier.TIER_32GB:
+        total_budget = profile.available_ram_gb * 0.82
+        kv_budget = 2.50
+        scratch = 1.00
+        default_ctx = 16384
+        kv_quant = "q8_0"
+    else:
+        total_budget = profile.available_ram_gb * 0.85
+        kv_budget = 4.00
+        scratch = 1.50
+        default_ctx = 32768
+        kv_quant = "q8_0"
+
+    max_vram = max((float(a.vram_gb or 0.0) for a in profile.accelerators), default=0.0)
+    if max_vram >= 8.0:
+        kv_budget = max(kv_budget, round(min(max_vram * 0.20, 8.0), 2))
 
     total_budget = round(max(total_budget, 0.5), 2)
     os_reserved = round(max(profile.total_ram_gb - total_budget, 0.0), 2)
