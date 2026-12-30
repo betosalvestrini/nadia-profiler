@@ -243,6 +243,86 @@ def _detect_simd_windows() -> SimdCapabilities:
     return caps
 
 
+def parse_macos_sysctl(text: str) -> dict[str, object]:
+    """Parse key:value output from `sysctl` on macOS into hardware fields."""
+    raw: dict[str, str] = {}
+    for line in text.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            raw[k.strip().lower()] = v.strip()
+    cpu_model = raw.get("machdep.cpu.brand_string") or "Apple CPU"
+    is_arm64 = raw.get("hw.optional.arm64") == "1" or "apple" in cpu_model.lower()
+    phys = int(raw["hw.physicalcpu"]) if raw.get("hw.physicalcpu", "").isdigit() else 1
+    logi = int(raw["hw.logicalcpu"]) if raw.get("hw.logicalcpu", "").isdigit() else phys
+    mem_bytes = int(raw["hw.memsize"]) if raw.get("hw.memsize", "").isdigit() else 0
+    total_ram_gb = round(mem_bytes / (1024**3), 2) if mem_bytes > 0 else 0.0
+    simd = (
+        SimdCapabilities(neon=True, dotprod=True, i8mm=True)
+        if is_arm64
+        else SimdCapabilities(avx2=True, fma=True)
+    )
+    return {
+        "cpu_model": cpu_model,
+        "physical_cores": max(phys, 1),
+        "logical_cores": max(logi, max(phys, 1)),
+        "total_ram_gb": total_ram_gb,
+        "is_apple_silicon": is_arm64,
+        "simd": simd,
+    }
+
+
+def parse_macos_system_profiler_gpu(raw_json: str) -> list[AcceleratorInfo]:
+    """Parse `system_profiler SPDisplaysDataType -json` output into Metal/ANE accelerators."""
+    if not raw_json.strip():
+        return []
+    data = json.loads(raw_json)
+    displays = data.get("SPDisplaysDataType") if isinstance(data, dict) else []
+    if not isinstance(displays, list):
+        return []
+    found: list[AcceleratorInfo] = []
+    has_apple_soc = False
+    for item in displays:
+        if not isinstance(item, dict):
+            continue
+        model = str(item.get("sppci_model") or "Apple GPU").strip()
+        vendor = str(item.get("spdisplays_vendor") or "apple").strip()
+        cores = item.get("sppci_cores") or item.get("spdisplays_mtlgpucore")
+        label = f"{model} ({cores} cores)" if cores else model
+        model_l = model.lower()
+        if "apple" in model_l or "apple" in vendor.lower():
+            has_apple_soc = True
+            found.append(
+                AcceleratorInfo(
+                    kind=AcceleratorKind.APPLE_METAL,
+                    name=label,
+                    vendor="apple",
+                    supports_prefill_offload=True,
+                    compute_api="metal",
+                )
+            )
+        else:
+            found.append(
+                AcceleratorInfo(
+                    kind=AcceleratorKind.DISCRETE_GPU,
+                    name=label,
+                    vendor=vendor,
+                    supports_prefill_offload=True,
+                    compute_api="metal",
+                )
+            )
+    if has_apple_soc:
+        found.append(
+            AcceleratorInfo(
+                kind=AcceleratorKind.APPLE_ANE,
+                name="Apple Neural Engine",
+                vendor="apple",
+                supports_prefill_offload=True,
+                compute_api="coreml",
+            )
+        )
+    return found
+
+
 def _detect_cpu_model(os_name: str) -> str:
     if os_name == "linux":
         try:
@@ -263,6 +343,10 @@ def _detect_cpu_model(os_name: str) -> str:
         )
         if out:
             return out.strip()
+    elif os_name == "macos":
+        out = _run_quiet(["sysctl", "-n", "machdep.cpu.brand_string"])
+        if out:
+            return out.strip()
     return platform.processor() or platform.machine() or "unknown"
 
 
@@ -276,6 +360,8 @@ def _detect_simd(os_name: str) -> SimdCapabilities:
     if os_name == "windows":
         return _detect_simd_windows()
     arch = platform.machine().lower()
+    if os_name == "macos" and arch in {"arm64", "aarch64"}:
+        return SimdCapabilities(neon=True, dotprod=True, i8mm=True)
     if arch in {"arm64", "aarch64"}:
         return SimdCapabilities(neon=True, dotprod=True)
     return SimdCapabilities()
@@ -501,8 +587,153 @@ def _detect_accelerators(os_name: str) -> list[AcceleratorInfo]:
                     vendor="intel",
                 )
             )
+    elif os_name == "macos":
+        sp_out = _run_quiet(["system_profiler", "SPDisplaysDataType", "-json"], timeout=5.0)
+        if sp_out:
+            try:
+                accelerators.extend(parse_macos_system_profiler_gpu(sp_out))
+            except (json.JSONDecodeError, ValueError):
+                pass
 
     return accelerators
+
+
+def _parse_win_video_items(raw_video: object, has_vulkan: bool) -> list[AcceleratorInfo]:
+    if not raw_video:
+        return []
+    items = [raw_video] if isinstance(raw_video, dict) else list(raw_video)  # type: ignore[arg-type]
+    found: list[AcceleratorInfo] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("Name") or "GPU").strip()
+        vendor = str(item.get("AdapterCompatibility") or "unknown").strip()
+        raw_vram = item.get("AdapterRAM")
+        vram_gb = None
+        if isinstance(raw_vram, (int, float)) and raw_vram > 0:
+            vram_gb = round(float(raw_vram) / (1024**3), 1)
+        name_l = name.lower()
+        compute_api = ""
+        if any(tok in name_l for tok in ("rtx", "gtx", "rx ", "arc ")):
+            kind = AcceleratorKind.DISCRETE_GPU
+            compute_api = (
+                "cuda"
+                if "nvidia" in vendor.lower() or "rtx" in name_l
+                else ("rocm" if "amd" in vendor.lower() or "rx " in name_l else "vulkan")
+            )
+        elif "intel" in name_l or "intel" in vendor.lower():
+            kind = AcceleratorKind.VULKAN_IGPU if has_vulkan else AcceleratorKind.INTEL_SYCL
+            compute_api = "vulkan" if has_vulkan else "sycl"
+        elif "adreno" in name_l:
+            kind = AcceleratorKind.VULKAN_IGPU
+            compute_api = "opencl"
+        elif "qualcomm" in vendor.lower() and "npu" in name_l:
+            kind = AcceleratorKind.SNAPDRAGON_NPU
+            compute_api = "qnn"
+        else:
+            kind = AcceleratorKind.VULKAN_IGPU if has_vulkan else AcceleratorKind.NONE
+        if kind != AcceleratorKind.NONE:
+            found.append(
+                AcceleratorInfo(
+                    kind=kind,
+                    name=name,
+                    vendor=vendor,
+                    vram_gb=vram_gb,
+                    compute_api=compute_api,
+                )
+            )
+    return found
+
+
+def parse_win_batched_probe_json(raw_json: str, *, has_vulkan: bool = True) -> dict[str, object]:
+    """Parse one-shot batched Windows CIM/PnP JSON into normalized probe fields."""
+    if not raw_json.strip():
+        return {}
+    data = json.loads(raw_json)
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, object] = {}
+    cpu = data.get("cpu")
+    if isinstance(cpu, str) and cpu.strip():
+        out["cpu_model"] = cpu.strip()
+    mem = data.get("memory")
+    if mem:
+        channels, speed_mhz = parse_win_physical_memory_json(json.dumps(mem))
+        out["memory_channels"] = channels
+        out["memory_speed_mhz"] = speed_mhz
+    disks = data.get("disks")
+    if disks:
+        out["storage_class"] = parse_win_physical_disk_json(json.dumps(disks))
+    accels: list[AcceleratorInfo] = []
+    if data.get("video"):
+        accels.extend(_parse_win_video_items(data.get("video"), has_vulkan=has_vulkan))
+    if data.get("npu"):
+        accels.extend(parse_win_compute_accelerators_json(json.dumps(data.get("npu"))))
+    out["accelerators"] = accels
+    return out
+
+
+def _probe_windows_batched() -> dict[str, object] | None:
+    """Gather Windows CPU/RAM/disk/GPU/NPU metadata in a single PowerShell call."""
+    has_vulkan = shutil.which("vulkaninfo") is not None or Path(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", "vulkan-1.dll"
+    ).exists()
+    ps_script = (
+        "$o = @{ "
+        "cpu = (Get-CimInstance Win32_Processor | "
+        "Select-Object -First 1 -ExpandProperty Name); "
+        "memory = @(Get-CimInstance Win32_PhysicalMemory | "
+        "Select-Object ConfiguredClockSpeed,Speed,DeviceLocator,BankLabel); "
+        "disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | "
+        "Select-Object MediaType,BusType,FriendlyName); "
+        "video = @(Get-CimInstance Win32_VideoController | "
+        "Select-Object Name,AdapterCompatibility,AdapterRAM); "
+        "npu = @(Get-PnpDevice -Class ComputeAccelerator -Status OK "
+        "-ErrorAction SilentlyContinue | Select-Object FriendlyName,InstanceId) "
+        "}; $o | ConvertTo-Json -Compress -Depth 4"
+    )
+    raw = _run_quiet(["powershell", "-NoProfile", "-Command", ps_script], timeout=8.0)
+    if not raw:
+        return None
+    try:
+        return parse_win_batched_probe_json(raw, has_vulkan=has_vulkan)
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+
+_PROBE_CACHE: dict[str, object] = {"ts": 0.0, "profile": None}
+
+
+def clear_probe_cache() -> None:
+    """Clear the in-process hardware probe TTL cache."""
+    _PROBE_CACHE["ts"] = 0.0
+    _PROBE_CACHE["profile"] = None
+
+
+def probe_hardware_cached(
+    ttl_s: float = 30.0,
+    *,
+    force_refresh: bool = False,
+    bench_bw: bool = False,
+    target_dir: Path | None = None,
+) -> HardwareProfile:
+    """Return a cached HardwareProfile within `ttl_s` to avoid repeated shell probes."""
+    now = time.monotonic()
+    cached = _PROBE_CACHE.get("profile")
+    ts = float(_PROBE_CACHE.get("ts") or 0.0)
+    if (
+        not force_refresh
+        and not bench_bw
+        and target_dir is None
+        and isinstance(cached, HardwareProfile)
+        and (now - ts) < ttl_s
+    ):
+        return cached
+    fresh = probe_hardware(bench_bw=bench_bw, target_dir=target_dir)
+    if not bench_bw and target_dir is None:
+        _PROBE_CACHE["ts"] = now
+        _PROBE_CACHE["profile"] = fresh
+    return fresh
 
 
 def probe_hardware(bench_bw: bool = False, target_dir: Path | None = None) -> HardwareProfile:
@@ -516,7 +747,27 @@ def probe_hardware(bench_bw: bool = False, target_dir: Path | None = None) -> Ha
     available_ram_gb = round(vm.available / (1024**3), 2)
     ram_tier = classify_ram_tier(total_ram_gb)
 
-    channels, speed_mhz = _detect_memory_topology(os_name)
+    win_batched = _probe_windows_batched() if os_name == "windows" else None
+    if win_batched is not None:
+        channels = win_batched.get("memory_channels")  # type: ignore[assignment]
+        speed_mhz = win_batched.get("memory_speed_mhz")  # type: ignore[assignment]
+        cpu_model = str(win_batched.get("cpu_model") or "") or _detect_cpu_model(os_name)
+        storage_class = (
+            win_batched["storage_class"]
+            if isinstance(win_batched.get("storage_class"), StorageClass)
+            else _detect_storage_class(os_name, probe_dir)
+        )
+        accelerators = (
+            list(win_batched["accelerators"])  # type: ignore[arg-type]
+            if isinstance(win_batched.get("accelerators"), list)
+            else _detect_accelerators(os_name)
+        )
+    else:
+        channels, speed_mhz = _detect_memory_topology(os_name)
+        cpu_model = _detect_cpu_model(os_name)
+        storage_class = _detect_storage_class(os_name, probe_dir)
+        accelerators = _detect_accelerators(os_name)
+
     est_bw = estimate_bandwidth_gbps(ram_tier, channels, speed_mhz)
     measured_bw = benchmark_memory_bandwidth_gbps() if bench_bw else None
 
@@ -529,7 +780,7 @@ def probe_hardware(bench_bw: bool = False, target_dir: Path | None = None) -> Ha
     return HardwareProfile(
         os_name=os_name,  # type: ignore[arg-type]
         arch=platform.machine() or "unknown",
-        cpu_model=_detect_cpu_model(os_name),
+        cpu_model=cpu_model,
         total_ram_gb=total_ram_gb,
         available_ram_gb=available_ram_gb,
         ram_tier=ram_tier,
@@ -540,9 +791,9 @@ def probe_hardware(bench_bw: bool = False, target_dir: Path | None = None) -> Ha
         physical_cores=physical_cores,
         logical_cores=logical_cores,
         simd=_detect_simd(os_name),
-        storage_class=_detect_storage_class(os_name, probe_dir),
+        storage_class=storage_class,
         free_disk_gb=free_disk_gb,
-        accelerators=_detect_accelerators(os_name),
+        accelerators=accelerators,
         is_simulated=False,
     )
 

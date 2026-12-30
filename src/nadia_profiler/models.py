@@ -35,6 +35,8 @@ class AcceleratorKind(str, Enum):
     INTEL_SYCL = "intel_sycl"
     OPENVINO_NPU = "openvino_npu"
     SNAPDRAGON_NPU = "snapdragon_npu"
+    APPLE_METAL = "apple_metal"
+    APPLE_ANE = "apple_ane"
     DISCRETE_GPU = "discrete_gpu"
     NONE = "none"
 

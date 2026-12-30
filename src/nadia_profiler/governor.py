@@ -255,10 +255,10 @@ def audit_os_tuning(profile: HardwareProfile) -> TuningReport:
     elif profile.os_name == "macos":
         items.append(
             TuningCheckItem(
-                name="macOS platform status",
-                status="info",
-                current="planned for future release",
-                recommended="Linux and Windows are currently prioritized",
+                name="macOS unified memory & Metal",
+                status="ok",
+                current="managed automatically by macOS",
+                recommended="use mmap + Metal (-ngl 99 on Apple Silicon); skip Linux swappiness",
             )
         )
     else:
