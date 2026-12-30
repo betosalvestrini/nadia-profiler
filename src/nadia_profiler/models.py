@@ -139,3 +139,12 @@ class TuningReport(BaseModel):
     os_name: str
     items: list[TuningCheckItem] = Field(default_factory=list)
     all_ok: bool = True
+
+
+class PowerThermalSnapshot(BaseModel):
+    """Lightweight battery & thermal telemetry snapshot for edge governor decisions."""
+
+    on_ac_power: bool | None = None
+    battery_percent: float | None = None
+    cpu_temp_c: float | None = None
+    thermal_source: str = "unavailable"

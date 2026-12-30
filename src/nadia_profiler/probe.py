@@ -852,3 +852,39 @@ def simulate_profile(
         accelerators=list(accelerators) if accelerators is not None else [],
         is_simulated=True,
     )
+
+
+def read_power_thermal() -> dict[str, object]:
+    """Read battery/AC and optional CPU thermal sensors safely across OSes."""
+    on_ac: bool | None = None
+    batt_pct: float | None = None
+    temp_c: float | None = None
+    src = "unavailable"
+    try:
+        batt = psutil.sensors_battery()
+        if batt is not None:
+            on_ac = bool(batt.power_plugged)
+            batt_pct = round(float(batt.percent), 1)
+    except (AttributeError, NotImplementedError, OSError, RuntimeError):
+        pass
+    try:
+        temps_fn = getattr(psutil, "sensors_temperatures", None)
+        if callable(temps_fn):
+            temps = temps_fn() or {}
+            vals = [
+                float(e.current)
+                for entries in temps.values()
+                for e in entries
+                if getattr(e, "current", None) is not None and 0 < float(e.current) < 130
+            ]
+            if vals:
+                temp_c = round(max(vals), 1)
+                src = "psutil"
+    except (AttributeError, NotImplementedError, OSError, RuntimeError):
+        pass
+    return {
+        "on_ac_power": on_ac,
+        "battery_percent": batt_pct,
+        "cpu_temp_c": temp_c,
+        "thermal_source": src,
+    }

@@ -10,6 +10,7 @@ from nadia_profiler.models import (
     AcceleratorKind,
     HardwareProfile,
     MemoryBudget,
+    PowerThermalSnapshot,
     RamTier,
     SimdCapabilities,
     StorageClass,
@@ -32,16 +33,18 @@ from nadia_profiler.probe import (
     parse_win_physical_memory_json,
     probe_hardware,
     probe_hardware_cached,
+    read_power_thermal,
     simulate_profile,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "AcceleratorInfo",
     "AcceleratorKind",
     "HardwareProfile",
     "MemoryBudget",
+    "PowerThermalSnapshot",
     "RamTier",
     "SimdCapabilities",
     "StorageClass",
@@ -65,5 +68,6 @@ __all__ = [
     "parse_win_physical_memory_json",
     "probe_hardware",
     "probe_hardware_cached",
+    "read_power_thermal",
     "simulate_profile",
 ]
