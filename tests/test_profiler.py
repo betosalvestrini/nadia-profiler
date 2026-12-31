@@ -91,3 +91,34 @@ def test_module_cli_outputs_json(capsys) -> None:
     assert "profile" in data and "budget" in data
     assert "ram_tier" in data["profile"]
     assert "total_model_budget_gb" in data["budget"]
+
+
+def test_linux_sysfs_drm_and_accel_classification() -> None:
+    from nadia_profiler.probe import classify_linux_accel_device, classify_linux_drm_device
+
+    amd_gpu = classify_linux_drm_device(
+        "renderD128",
+        "DRIVER=amdgpu\nPCI_CLASS=30000\nPCI_ID=1002:15BF\n",
+    )
+    assert amd_gpu.vendor == "amd"
+    assert "AMD GPU" in amd_gpu.name
+    assert "1002:15bf" in amd_gpu.name
+
+    amd_npu = classify_linux_accel_device(
+        "accel0",
+        "DRIVER=amdxdna\nPCI_CLASS=118000\nPCI_ID=1022:1502\n",
+    )
+    assert amd_npu.vendor == "amd"
+    assert "AMD XDNA NPU" in amd_npu.name
+    assert "Intel" not in amd_npu.name
+
+    intel_npu = classify_linux_accel_device(
+        "accel0",
+        "DRIVER=intel_vpu\nPCI_ID=8086:7D1D\n",
+    )
+    assert intel_npu.vendor == "intel"
+    assert "Intel AI Boost NPU" in intel_npu.name
+
+    unknown_npu = classify_linux_accel_device("accel0", "")
+    assert unknown_npu.vendor == "unknown"
+    assert "Linux NPU" in unknown_npu.name

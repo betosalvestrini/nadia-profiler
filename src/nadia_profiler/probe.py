@@ -155,6 +155,65 @@ def parse_linux_storage(dev_name: str, rotational: str | None) -> StorageClass:
     return StorageClass.UNKNOWN
 
 
+def parse_linux_sysfs_uevent(text: str) -> dict[str, str]:
+    """Parse KEY=VALUE lines from a Linux sysfs uevent file."""
+    info: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        key = k.strip().upper()
+        if key:
+            info[key] = v.strip()
+    return info
+
+
+def classify_linux_drm_device(dev_name: str, uevent_text: str = "") -> AcceleratorInfo:
+    """Classify a /dev/dri/renderD* device honestly using sysfs uevent metadata."""
+    meta = parse_linux_sysfs_uevent(uevent_text)
+    drv = meta.get("DRIVER", "").lower()
+    pci_id = meta.get("PCI_ID", "").lower()
+    pci_vendor = pci_id.split(":", 1)[0] if ":" in pci_id else ""
+
+    if drv == "amdgpu" or pci_vendor == "1002":
+        vendor, label = "amd", "AMD GPU"
+    elif drv in {"i915", "xe"} or pci_vendor == "8086":
+        vendor, label = "intel", "Intel GPU"
+    elif drv in {"nvidia", "nouveau"} or pci_vendor == "10de":
+        vendor, label = "nvidia", "NVIDIA GPU"
+    else:
+        vendor, label = "unknown", "DRM/Vulkan GPU"
+
+    suffix = f" [{pci_id}]" if pci_id else ""
+    return AcceleratorInfo(
+        kind=AcceleratorKind.VULKAN_IGPU,
+        name=f"{label}{suffix} (/dev/dri/{dev_name})",
+        vendor=vendor,
+    )
+
+
+def classify_linux_accel_device(dev_name: str, uevent_text: str = "") -> AcceleratorInfo:
+    """Classify a /dev/accel/accel* NPU device honestly using sysfs uevent metadata."""
+    meta = parse_linux_sysfs_uevent(uevent_text)
+    drv = meta.get("DRIVER", "").lower()
+    pci_id = meta.get("PCI_ID", "").lower()
+    pci_vendor = pci_id.split(":", 1)[0] if ":" in pci_id else ""
+
+    if drv == "amdxdna" or pci_vendor == "1022":
+        vendor, label = "amd", "AMD XDNA NPU"
+    elif drv in {"intel_vpu", "ivpu"} or pci_vendor == "8086":
+        vendor, label = "intel", "Intel AI Boost NPU"
+    else:
+        vendor, label = "unknown", "Linux NPU"
+
+    suffix = f" [{pci_id}]" if pci_id else ""
+    return AcceleratorInfo(
+        kind=AcceleratorKind.OPENVINO_NPU,
+        name=f"{label}{suffix} (/dev/accel/{dev_name})",
+        vendor=vendor,
+    )
+
+
 def parse_linux_vulkan_summary(summary_text: str) -> list[AcceleratorInfo]:
     """Parse `vulkaninfo --summary` output, ignoring software-only llvmpipe devices."""
     devices: list[AcceleratorInfo] = []
@@ -569,24 +628,28 @@ def _detect_accelerators(os_name: str) -> list[AcceleratorInfo]:
             Path("/dev/dri/renderD128").exists()
             and (
                 Path("/usr/lib/x86_64-linux-gnu/libvulkan.so.1").exists()
+                or Path("/usr/lib64/libvulkan.so.1").exists()
+                or Path("/usr/lib/aarch64-linux-gnu/libvulkan.so.1").exists()
                 or Path("/usr/lib/libvulkan.so.1").exists()
             )
         ):
-            accelerators.append(
-                AcceleratorInfo(
-                    kind=AcceleratorKind.VULKAN_IGPU,
-                    name="DRM/Vulkan GPU (/dev/dri/renderD128)",
-                    vendor="unknown",
-                )
-            )
+            uevent_path = Path("/sys/class/drm/renderD128/device/uevent")
+            uevent_text = ""
+            if uevent_path.exists():
+                try:
+                    uevent_text = uevent_path.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    uevent_text = ""
+            accelerators.append(classify_linux_drm_device("renderD128", uevent_text))
         if Path("/dev/accel/accel0").exists():
-            accelerators.append(
-                AcceleratorInfo(
-                    kind=AcceleratorKind.OPENVINO_NPU,
-                    name="Intel/Linux NPU (/dev/accel/accel0)",
-                    vendor="intel",
-                )
-            )
+            accel_uevent = Path("/sys/class/accel/accel0/device/uevent")
+            accel_text = ""
+            if accel_uevent.exists():
+                try:
+                    accel_text = accel_uevent.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    accel_text = ""
+            accelerators.append(classify_linux_accel_device("accel0", accel_text))
     elif os_name == "macos":
         sp_out = _run_quiet(["system_profiler", "SPDisplaysDataType", "-json"], timeout=5.0)
         if sp_out:
