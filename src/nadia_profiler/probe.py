@@ -200,7 +200,30 @@ def classify_linux_accel_device(dev_name: str, uevent_text: str = "") -> Acceler
     pci_vendor = pci_id.split(":", 1)[0] if ":" in pci_id else ""
 
     if drv == "amdxdna" or pci_vendor == "1022":
-        vendor, label = "amd", "AMD XDNA NPU"
+        if pci_id == "1022:1502":
+            return AcceleratorInfo(
+                kind=AcceleratorKind.AMD_XDNA_NPU,
+                name=f"AMD XDNA 1 NPU (Phoenix/Hawk Point) [1022:1502] (/dev/accel/{dev_name})",
+                vendor="amd",
+                compute_api="xdna1",
+                supports_prefill_offload=False,
+            )
+        if pci_id == "1022:17f0":
+            return AcceleratorInfo(
+                kind=AcceleratorKind.AMD_XDNA_NPU,
+                name=f"AMD XDNA 2 NPU (Strix/Krackan/Halo) [1022:17f0] (/dev/accel/{dev_name})",
+                vendor="amd",
+                compute_api="xdna2",
+                supports_prefill_offload=True,
+            )
+        suffix = f" [{pci_id}]" if pci_id else ""
+        return AcceleratorInfo(
+            kind=AcceleratorKind.AMD_XDNA_NPU,
+            name=f"AMD XDNA NPU{suffix} (/dev/accel/{dev_name})",
+            vendor="amd",
+            compute_api="xdna",
+            supports_prefill_offload=False,
+        )
     elif drv in {"intel_vpu", "ivpu"} or pci_vendor == "8086":
         vendor, label = "intel", "Intel AI Boost NPU"
     else:

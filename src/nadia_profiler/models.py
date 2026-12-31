@@ -34,6 +34,7 @@ class AcceleratorKind(str, Enum):
     VULKAN_IGPU = "vulkan_igpu"
     INTEL_SYCL = "intel_sycl"
     OPENVINO_NPU = "openvino_npu"
+    AMD_XDNA_NPU = "amd_xdna_npu"
     SNAPDRAGON_NPU = "snapdragon_npu"
     APPLE_METAL = "apple_metal"
     APPLE_ANE = "apple_ane"

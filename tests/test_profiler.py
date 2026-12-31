@@ -104,13 +104,28 @@ def test_linux_sysfs_drm_and_accel_classification() -> None:
     assert "AMD GPU" in amd_gpu.name
     assert "1002:15bf" in amd_gpu.name
 
+    from nadia_profiler.models import AcceleratorKind
+
     amd_npu = classify_linux_accel_device(
         "accel0",
         "DRIVER=amdxdna\nPCI_CLASS=118000\nPCI_ID=1022:1502\n",
     )
+    assert amd_npu.kind == AcceleratorKind.AMD_XDNA_NPU
     assert amd_npu.vendor == "amd"
-    assert "AMD XDNA NPU" in amd_npu.name
+    assert "AMD XDNA 1 NPU" in amd_npu.name
+    assert amd_npu.compute_api == "xdna1"
+    assert amd_npu.supports_prefill_offload is False
     assert "Intel" not in amd_npu.name
+
+    amd_npu2 = classify_linux_accel_device(
+        "accel0",
+        "DRIVER=amdxdna\nPCI_CLASS=118000\nPCI_ID=1022:17F0\n",
+    )
+    assert amd_npu2.kind == AcceleratorKind.AMD_XDNA_NPU
+    assert amd_npu2.vendor == "amd"
+    assert "AMD XDNA 2 NPU" in amd_npu2.name
+    assert amd_npu2.compute_api == "xdna2"
+    assert amd_npu2.supports_prefill_offload is True
 
     intel_npu = classify_linux_accel_device(
         "accel0",
