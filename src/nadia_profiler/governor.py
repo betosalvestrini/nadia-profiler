@@ -19,6 +19,21 @@ from nadia_profiler.models import (
 )
 
 
+def _has_sufficient_memlock(min_bytes: int = 1024**3) -> bool:
+    """Return True when POSIX RLIMIT_MEMLOCK allows locking at least min_bytes."""
+    if os.name != "posix":
+        return True
+    try:
+        import resource
+
+        soft, _hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+    except (ImportError, OSError, ValueError):
+        return True
+    if soft == resource.RLIM_INFINITY:
+        return True
+    return soft >= min_bytes
+
+
 def compute_memory_budget(profile: HardwareProfile) -> MemoryBudget:
     """Compute conservative per-tier memory and KV-cache budgets."""
     warnings: list[str] = []
@@ -94,6 +109,7 @@ def compute_memory_budget(profile: HardwareProfile) -> MemoryBudget:
         profile.os_name == "linux"
         and profile.ram_tier != RamTier.TIER_4GB
         and profile.available_ram_gb >= 3.5
+        and _has_sufficient_memlock()
     )
 
     return MemoryBudget(
@@ -245,11 +261,126 @@ def _check_windows_memory() -> list[TuningCheckItem]:
     return items
 
 
+def _parse_cpu_governor(text: str) -> TuningCheckItem:
+    gov = text.strip().lower()
+    if not gov:
+        return TuningCheckItem(
+            name="cpu governor",
+            status="info",
+            current="unavailable",
+            recommended="schedutil or performance",
+        )
+    if gov == "powersave":
+        return TuningCheckItem(
+            name="cpu governor",
+            status="warn",
+            current=gov,
+            recommended="schedutil or performance",
+            action="sudo cpupower frequency-set -g schedutil",
+        )
+    if gov in {"schedutil", "performance"}:
+        return TuningCheckItem(
+            name="cpu governor",
+            status="ok",
+            current=gov,
+            recommended="schedutil or performance",
+        )
+    return TuningCheckItem(
+        name="cpu governor",
+        status="info",
+        current=gov,
+        recommended="schedutil or performance",
+    )
+
+
+def _check_linux_cpu_governor() -> TuningCheckItem:
+    path = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    if not path.exists():
+        return TuningCheckItem(
+            name="cpu governor",
+            status="info",
+            current="unavailable",
+            recommended="schedutil or performance",
+        )
+    try:
+        return _parse_cpu_governor(path.read_text(encoding="utf-8", errors="ignore"))
+    except OSError:
+        return TuningCheckItem(
+            name="cpu governor",
+            status="info",
+            current="unreadable",
+            recommended="schedutil or performance",
+        )
+
+
+def _parse_zram_stat(mm_stat_text: str) -> TuningCheckItem:
+    parts = mm_stat_text.strip().split()
+    if len(parts) < 2:
+        return TuningCheckItem(
+            name="zram",
+            status="info",
+            current="unreadable",
+            recommended="< 2.00 GiB active zram data",
+        )
+    try:
+        orig_bytes = int(parts[0])
+        compr_bytes = int(parts[1])
+    except ValueError:
+        return TuningCheckItem(
+            name="zram",
+            status="info",
+            current="unreadable",
+            recommended="< 2.00 GiB active zram data",
+        )
+    orig_gib = orig_bytes / (1024**3)
+    compr_gib = compr_bytes / (1024**3)
+    current = f"{orig_gib:.2f} GiB data ({compr_gib:.2f} GiB compressed)"
+    if orig_bytes >= 2 * 1024**3:
+        return TuningCheckItem(
+            name="zram",
+            status="warn",
+            current=current,
+            recommended="< 2.00 GiB active zram data",
+            action=(
+                "Close heavy background services or lower vm.swappiness to reduce "
+                "zram pressure during inference."
+            ),
+        )
+    return TuningCheckItem(
+        name="zram",
+        status="ok",
+        current=current,
+        recommended="< 2.00 GiB active zram data",
+    )
+
+
+def _check_linux_zram() -> TuningCheckItem:
+    path = Path("/sys/block/zram0/mm_stat")
+    if not path.exists():
+        return TuningCheckItem(
+            name="zram",
+            status="info",
+            current="not present",
+            recommended="< 2.00 GiB active zram data",
+        )
+    try:
+        return _parse_zram_stat(path.read_text(encoding="utf-8", errors="ignore"))
+    except OSError:
+        return TuningCheckItem(
+            name="zram",
+            status="info",
+            current="unreadable",
+            recommended="< 2.00 GiB active zram data",
+        )
+
+
 def audit_os_tuning(profile: HardwareProfile) -> TuningReport:
     items: list[TuningCheckItem] = []
     if profile.os_name == "linux":
         items.append(_check_linux_swappiness())
         items.append(_check_linux_memlock())
+        items.append(_check_linux_cpu_governor())
+        items.append(_check_linux_zram())
     elif profile.os_name == "windows":
         items.extend(_check_windows_memory())
     elif profile.os_name == "macos":

@@ -137,3 +137,28 @@ def test_linux_sysfs_drm_and_accel_classification() -> None:
     unknown_npu = classify_linux_accel_device("accel0", "")
     assert unknown_npu.vendor == "unknown"
     assert "Linux NPU" in unknown_npu.name
+
+
+def test_parse_cpu_governor_and_zram_stat() -> None:
+    from nadia_profiler.governor import _parse_cpu_governor, _parse_zram_stat
+
+    gov_warn = _parse_cpu_governor("powersave\n")
+    assert gov_warn.name == "cpu governor"
+    assert gov_warn.status == "warn"
+    assert gov_warn.action is not None
+
+    gov_ok = _parse_cpu_governor("schedutil\n")
+    assert gov_ok.status == "ok"
+
+    gov_perf = _parse_cpu_governor("performance\n")
+    assert gov_perf.status == "ok"
+
+    # Field 0 = orig_data_size, Field 1 = compr_data_size
+    zram_warn = _parse_zram_stat(f"{4 * 1024**3} {1 * 1024**3} 0 0 0 0 0 0 0\n")
+    assert zram_warn.name == "zram"
+    assert zram_warn.status == "warn"
+    assert "4.00 GiB data" in zram_warn.current
+    assert "1.00 GiB compressed" in zram_warn.current
+
+    zram_ok = _parse_zram_stat(f"{512 * 1024**2} {128 * 1024**2} 0 0 0 0 0 0 0\n")
+    assert zram_ok.status == "ok"

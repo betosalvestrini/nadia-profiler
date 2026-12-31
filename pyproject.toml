@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nadia-profiler"
-version = "0.5.2"
+version = "0.5.3"
 description = "N.A.D.I.A. Layer 1 (Service 0): Host hardware profiler, deterministic memory governor, and opt-in OS tuning."
 readme = "README.md"
 license = { file = "LICENSE" }
